@@ -18,6 +18,7 @@ import json
 import os
 import random
 import re
+import hashlib
 
 import requests
 from flask import Flask, jsonify, request, send_from_directory
@@ -25,7 +26,7 @@ from flask import Flask, jsonify, request, send_from_directory
 try:
     from dotenv import load_dotenv
 
-    load_dotenv()
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=True)
 except ImportError:  # 未安装 python-dotenv 时依然可以运行
     pass
 
@@ -37,6 +38,7 @@ app = Flask(__name__, static_folder=None)
 # Agnes AI 配置（密钥只写在 .env 里，不要写进代码）
 # ------------------------------------------------------------------
 AGNES_API_KEY = os.getenv("AGNES_API_KEY", "").strip()
+print("当前 Flask Key 指纹：", hashlib.sha256(AGNES_API_KEY.encode()).hexdigest()[:12] if AGNES_API_KEY else "未读取")
 AGNES_BASE_URL = os.getenv("AGNES_BASE_URL", "https://api.agnes-ai.cn/v1").strip().strip("`").rstrip("/")
 AGNES_MODEL = os.getenv("AGNES_MODEL", "agnes-3.0-flash").strip()
 
@@ -159,6 +161,61 @@ def normalize_bgm(raw):
         if title:
             result.append({"title": title, "artist": artist, "reason": reason})
     return result[:3]
+
+
+# ------------------------------------------------------------------
+# 生图 / 生视频：Agnes 模型与通用请求工具
+# ------------------------------------------------------------------
+IMAGE_MODEL = "agnes-image-2.5-flash"
+VIDEO_MODEL = "agnes-video-2.5-flash"
+# 视频查询端点在根路径（不带 /v1）
+AGNES_ROOT_URL = AGNES_BASE_URL[:-3].rstrip("/") if AGNES_BASE_URL.endswith("/v1") else AGNES_BASE_URL
+
+IMAGE_RATIOS = ("1:1", "3:4", "16:9", "9:16")
+VIDEO_RATIOS = ("16:9", "9:16", "1:1")
+
+
+def agnes_post(path, payload, timeout=180):
+    """向 Agnes 发起 POST，返回 (status, body_dict)；失败抛 AIError。"""
+    if not AGNES_API_KEY:
+        raise AIError("未配置 AGNES_API_KEY")
+    headers = {
+        "Authorization": "Bearer %s" % AGNES_API_KEY,
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = requests.post(AGNES_BASE_URL + path, headers=headers, json=payload, timeout=timeout)
+    except requests.RequestException as exc:
+        raise AIError("网络请求失败：%s" % exc)
+    try:
+        return resp.status_code, json.loads(resp.content.decode("utf-8", "replace"))
+    except ValueError:
+        return resp.status_code, {"_raw": resp.text[:300]}
+
+
+def build_image_prompt(prompt, style):
+    base = (prompt or "").strip() or "记录生活的温柔瞬间"
+    return "%s，画面风格：%s，柔和自然光，低饱和奶油色调，简洁构图，高质量，适合社交媒体配图" % (base, style)
+
+
+def build_video_prompt(prompt, style):
+    base = (prompt or "").strip() or "记录生活的温柔瞬间"
+    return "%s，画面风格：%s，缓慢自然的镜头运动，柔和光线，低饱和奶油色调，电影感" % (base, style)
+
+
+def extract_image_url(body):
+    """兼容解析图片地址：顶层 url，或 data[0].url / data[0].b64_json。"""
+    if not isinstance(body, dict):
+        return None
+    if body.get("url"):
+        return body["url"]
+    data = body.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        if data[0].get("url"):
+            return data[0]["url"]
+        if data[0].get("b64_json"):
+            return "data:image/png;base64," + data[0]["b64_json"]
+    return None
 
 
 # ------------------------------------------------------------------
@@ -323,6 +380,114 @@ def api_generate():
     )
 
 
+@app.route("/api/image", methods=["POST"])
+def api_image():
+    data = request.get_json(silent=True) or {}
+    prompt = data.get("prompt") or ""
+    style = data.get("style") or "高级感"
+    ratio = data.get("ratio") or "1:1"
+    if ratio not in IMAGE_RATIOS:
+        ratio = "1:1"
+
+    payload = {
+        "model": IMAGE_MODEL,
+        "prompt": build_image_prompt(prompt, style),
+        "size": "1K",
+        "ratio": ratio,
+        "extra_body": {"response_format": "url"},
+    }
+    try:
+        status, body = agnes_post("/images/generations", payload, timeout=180)
+    except AIError as exc:
+        return jsonify({"ok": False, "error": str(exc)})
+
+    image_url = extract_image_url(body)
+    if status != 200 or not image_url:
+        detail = body.get("error") if isinstance(body, dict) else body
+        app.logger.warning("生图失败：HTTP %s %s", status, detail)
+        return jsonify({"ok": False, "error": "图片生成失败（HTTP %s）：%s" % (status, detail)})
+
+    return jsonify({"ok": True, "mock": False, "model": IMAGE_MODEL, "image_url": image_url})
+
+
+@app.route("/api/video", methods=["POST"])
+def api_video():
+    data = request.get_json(silent=True) or {}
+    prompt = data.get("prompt") or ""
+    style = data.get("style") or "高级感"
+    ratio = data.get("ratio") or "16:9"
+    if ratio not in VIDEO_RATIOS:
+        ratio = "16:9"
+
+    payload = {
+        "model": VIDEO_MODEL,
+        "prompt": build_video_prompt(prompt, style),
+        "seconds": "5",
+        "mode": "text",
+        "size": "720P",
+        "aspect_ratio": ratio,
+    }
+    try:
+        status, body = agnes_post("/videos", payload, timeout=120)
+        app.logger.warning(
+    "视频接口诊断：model=%s, HTTP=%s, response=%s",
+    VIDEO_MODEL,
+    status,
+    str(body)[:1000]
+)
+    except AIError as exc:
+        return jsonify({"ok": False, "error": str(exc)})
+
+    err_code = ""
+    if isinstance(body, dict):
+        err_code = str(body.get("code") or (body.get("error") or ""))
+    if status == 503 or "video_queue_full" in err_code:
+        return jsonify({"ok": False, "busy": True, "error": "视频队列繁忙，请稍后重试"})
+
+    video_id = None
+    if isinstance(body, dict):
+        video_id = body.get("video_id")
+    if status != 200 or not video_id:
+        detail = body.get("error") if isinstance(body, dict) else body
+        app.logger.warning("创建视频任务失败：HTTP %s %s", status, detail)
+        return jsonify({"ok": False, "error": "视频任务创建失败（HTTP %s）：%s" % (status, detail)})
+
+    return jsonify({"ok": True, "mock": False, "model": VIDEO_MODEL, "video_id": video_id})
+
+
+@app.route("/api/video/status")
+def api_video_status():
+    video_id = request.args.get("video_id") or ""
+    if not video_id:
+        return jsonify({"ok": False, "error": "缺少 video_id"}), 400
+
+    url = "%s/agnesapi?video_id=%s&model_name=%s" % (AGNES_ROOT_URL, video_id, VIDEO_MODEL)
+    headers = {"Authorization": "Bearer %s" % AGNES_API_KEY}
+    try:
+        resp = requests.get(url, headers=headers, timeout=60)
+        body = json.loads(resp.content.decode("utf-8", "replace"))
+    except ValueError:
+        return jsonify({"ok": False, "error": "任务状态响应不是合法 JSON"})
+    except requests.RequestException as exc:
+        return jsonify({"ok": False, "error": "查询任务状态失败：%s" % exc})
+
+    state = ""
+    if isinstance(body, dict):
+        state = str(body.get("status") or "").lower()
+    progress = body.get("progress") if isinstance(body, dict) else None
+    video_url = body.get("url") if isinstance(body, dict) else None
+    error = body.get("error") if isinstance(body, dict) else None
+    return jsonify(
+        {
+            "ok": True,
+            "status": state or "unknown",
+            "progress": progress,
+            "video_url": video_url,
+            "error": error,
+        }
+    )
+
+
 @app.route("/api/health")
 def api_health():
     return jsonify(
@@ -342,4 +507,5 @@ if __name__ == "__main__":
         print("模式：真实模型（%s @ %s）" % (AGNES_MODEL, AGNES_BASE_URL))
     else:
         print("模式：演示数据（未检测到 AGNES_API_KEY，请检查 .env）")
-    app.run(host="0.0.0.0", port=port, debug=False)
+    app.run(host="127.0.0.1", port=port, debug=debug, threaded=True)
+    
