@@ -20,8 +20,13 @@ import random
 import re
 import hashlib
 
+import base64
+import binascii
+import secrets
+
 import requests
 from flask import Flask, jsonify, request, send_from_directory
+from itsdangerous import URLSafeTimedSerializer
 
 try:
     from dotenv import load_dotenv
@@ -41,6 +46,141 @@ AGNES_API_KEY = os.getenv("AGNES_API_KEY", "").strip()
 print("当前 Flask Key 指纹：", hashlib.sha256(AGNES_API_KEY.encode()).hexdigest()[:12] if AGNES_API_KEY else "未读取")
 AGNES_BASE_URL = os.getenv("AGNES_BASE_URL", "https://api.agnes-ai.cn/v1").strip().strip("`").rstrip("/")
 AGNES_MODEL = os.getenv("AGNES_MODEL", "agnes-3.0-flash").strip()
+
+# ------------------------------------------------------------------
+# 意见反馈：联系方式、管理员口令、二维码（base64 持久化）
+# ------------------------------------------------------------------
+FEEDBACK_CONTACT_EMAIL = os.getenv("FEEDBACK_CONTACT_EMAIL", "3060047267@qq.com").strip()
+FEEDBACK_ADMIN_PASSWORD = os.getenv("FEEDBACK_ADMIN_PASSWORD", "").strip()
+FEEDBACK_SECRET = os.getenv("FEEDBACK_SECRET", "").strip()
+FEEDBACK_QR_BASE64 = os.getenv("FEEDBACK_QR_BASE64", "").strip()
+FEEDBACK_QR_FILE = os.path.join(BASE_DIR, "feedback_qr.json")
+
+FB_COOKIE = "sm_feedback_admin"
+FB_MAX_AGE = 7 * 24 * 3600
+FB_MAX_IMAGE_BYTES = 1500 * 1024  # 原始图片字节数上限 1.5MB
+
+FB_DECLARED_RE = re.compile(r"^data:image/(png|jpeg|jpg);base64,(.+)$", re.DOTALL)
+FB_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+FB_JPEG_MAGIC = b"\xff\xd8\xff"
+
+# 生产环境判定：Render 会注入 RENDER 环境变量
+FB_PRODUCTION = bool(os.getenv("RENDER")) or os.getenv("FLASK_ENV", "").lower() == "production"
+
+if not FEEDBACK_SECRET:
+    if FB_PRODUCTION:
+        print("警告：生产环境未配置 FEEDBACK_SECRET，管理员登录与上传将被禁用。")
+    else:
+        FEEDBACK_SECRET = secrets.token_hex(32)
+        print("提示：本地开发未配置 FEEDBACK_SECRET，已生成临时密钥；重启后需重新登录。")
+
+_fb_serializer = (
+    URLSafeTimedSerializer(FEEDBACK_SECRET, salt="sm-feedback") if FEEDBACK_SECRET else None
+)
+
+
+def fb_decode_image(data_url):
+    """严格解码并校验图片。返回 (raw_bytes, None) 或 (None, 错误信息)。
+
+    校验范围：Base64 合法性、原始字节数上限、文件魔数、声明格式一致性。
+    未安装 Pillow，故不做完整图像解码 / CRC 校验。
+    """
+    if not isinstance(data_url, str):
+        return None, "请求数据无效"
+    match = FB_DECLARED_RE.match(data_url)
+    if not match:
+        return None, "仅支持 PNG / JPG / JPEG 的 Base64 图片"
+
+    declared = match.group(1).lower()
+    if declared == "jpg":
+        declared = "jpeg"
+
+    b64 = "".join(match.group(2).split())
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None, "Base64 内容无效，无法解码"
+
+    if len(raw) > FB_MAX_IMAGE_BYTES:
+        return None, "图片过大，请控制在 1.5MB 以内"
+
+    if raw.startswith(FB_PNG_MAGIC):
+        actual = "png"
+    elif raw.startswith(FB_JPEG_MAGIC):
+        actual = "jpeg"
+    else:
+        return None, "图片内容不是有效的 PNG / JPEG"
+
+    if actual != declared:
+        return None, "图片实际格式与声明不一致（声明为 %s）" % declared
+
+    return raw, None
+
+
+def fb_read_runtime_qr():
+    """读取运行时文件中的二维码，并做有效性校验（不递归，也不调用 fb_current_qr）。"""
+    try:
+        with open(FEEDBACK_QR_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        app.logger.warning("读取二维码文件失败：%s", exc)
+        return None
+    value = data.get("dataUrl") if isinstance(data, dict) else None
+    if not value:
+        return None
+    raw, err = fb_decode_image(value)
+    if err is not None:
+        app.logger.warning("运行时二维码校验失败：%s", err)
+        return None
+    return value
+
+
+def fb_write_runtime_qr(data_url):
+    tmp = FEEDBACK_QR_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"dataUrl": data_url}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, FEEDBACK_QR_FILE)
+
+
+def fb_current_qr():
+    """返回 (dataUrl, source)。运行时文件与环境变量两个来源均经过有效性校验。"""
+    runtime = fb_read_runtime_qr()
+    if runtime:
+        return runtime, "runtime"
+    if FEEDBACK_QR_BASE64:
+        raw, err = fb_decode_image(FEEDBACK_QR_BASE64)
+        if err is None:
+            return FEEDBACK_QR_BASE64, "env"
+        app.logger.warning("环境变量二维码校验失败：%s", err)
+    return None, "none"
+
+
+def fb_cookie_secure():
+    val = os.getenv("FEEDBACK_COOKIE_SECURE", "").strip().lower()
+    if val in ("1", "true", "yes"):
+        return True
+    if val in ("0", "false", "no"):
+        return False
+    return request.is_secure
+
+
+def fb_login_ready():
+    return bool(FEEDBACK_ADMIN_PASSWORD) and _fb_serializer is not None
+
+
+def fb_is_admin():
+    if not fb_login_ready():
+        return False
+    token = request.cookies.get(FB_COOKIE)
+    if not token:
+        return False
+    try:
+        _fb_serializer.loads(token, max_age=FB_MAX_AGE)
+        return True
+    except Exception:
+        return False
 
 SYSTEM_PROMPT = (
     "你是「灵感配方 Social Mood」的资深社媒内容策划，擅长为照片配出符合平台调性的文案与背景音乐。\n"
@@ -488,6 +628,87 @@ def api_video_status():
     )
 
 
+@app.route("/api/feedback/config")
+def api_feedback_config():
+    qr, source = fb_current_qr()
+    return jsonify(
+        {
+            "ok": True,
+            "email": FEEDBACK_CONTACT_EMAIL,
+            "qr": qr,
+            "qr_source": source,
+            "admin": fb_is_admin(),
+            "login_available": fb_login_ready(),
+        }
+    )
+
+
+@app.route("/api/feedback/login", methods=["POST"])
+def api_feedback_login():
+    if not FEEDBACK_ADMIN_PASSWORD:
+        return jsonify({"ok": False, "error": "未配置管理员口令，登录不可用"}), 400
+    if _fb_serializer is None:
+        return jsonify({"ok": False, "error": "未配置 FEEDBACK_SECRET，禁止管理员登录"}), 503
+    data = request.get_json(silent=True) or {}
+    pwd = str(data.get("password") or "")
+    if not pwd or not secrets.compare_digest(pwd, FEEDBACK_ADMIN_PASSWORD):
+        return jsonify({"ok": False, "error": "口令错误"}), 401
+    resp = jsonify({"ok": True})
+    resp.set_cookie(
+        FB_COOKIE,
+        _fb_serializer.dumps("admin"),
+        max_age=FB_MAX_AGE,
+        httponly=True,
+        samesite="Lax",
+        secure=fb_cookie_secure(),
+        path="/",
+    )
+    return resp
+
+
+@app.route("/api/feedback/logout", methods=["POST"])
+def api_feedback_logout():
+    resp = jsonify({"ok": True})
+    resp.delete_cookie(FB_COOKIE, path="/")
+    return resp
+
+
+@app.route("/api/feedback/qr", methods=["POST"])
+def api_feedback_qr_upload():
+    if not FEEDBACK_ADMIN_PASSWORD:
+        return jsonify({"ok": False, "error": "未配置管理员口令，上传不可用"}), 403
+    if _fb_serializer is None:
+        return jsonify({"ok": False, "error": "未配置 FEEDBACK_SECRET，上传不可用"}), 503
+    if not fb_is_admin():
+        return jsonify({"ok": False, "error": "需要管理员权限"}), 403
+
+    data = request.get_json(silent=True) or {}
+    data_url = str(data.get("dataUrl") or "")
+
+    raw, err = fb_decode_image(data_url)
+    if err is not None:
+        return jsonify({"ok": False, "error": err}), 400
+
+    try:
+        fb_write_runtime_qr(data_url)
+    except OSError as exc:
+        app.logger.warning("二维码保存失败：%s", exc)
+        return jsonify({"ok": False, "error": "保存到运行时文件失败"}), 500
+
+    return jsonify(
+        {
+            "ok": True,
+            "qr": data_url,
+            "bytes": len(raw),
+            "persisted": False,
+            "message": (
+                "已保存到运行时文件（重启后可能丢失）；"
+                "请复制持久化配置更新 Render 环境变量 FEEDBACK_QR_BASE64 以永久保存。"
+            ),
+        }
+    )
+
+
 @app.route("/api/health")
 def api_health():
     return jsonify(
@@ -508,4 +729,3 @@ if __name__ == "__main__":
     else:
         print("模式：演示数据（未检测到 AGNES_API_KEY，请检查 .env）")
     app.run(host="127.0.0.1", port=port, debug=debug, threaded=True)
-    
