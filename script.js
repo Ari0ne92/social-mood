@@ -41,7 +41,11 @@ const state = {
   platform: '朋友圈',
   style: '高级感',
   hasPhoto: false,
-  generating: false
+  generating: false,
+  lastCopies: [],
+  labStyle: '高级感',
+  imageRatio: '1:1',
+  videoRatio: '16:9'
 };
 
 /* ---------- DOM ---------- */
@@ -64,7 +68,18 @@ const el = {
   bgmList: document.getElementById('bgmList'),
   copyMeta: document.getElementById('copyMeta'),
   demoTag: document.getElementById('demoTag'),
-  toast: document.getElementById('toast')
+  toast: document.getElementById('toast'),
+  labPrompt: document.getElementById('labPrompt'),
+  copyPickGroup: document.getElementById('copyPickGroup'),
+  labStyleGroup: document.getElementById('labStyleGroup'),
+  imageRatioGroup: document.getElementById('imageRatioGroup'),
+  videoRatioGroup: document.getElementById('videoRatioGroup'),
+  imageBtn: document.getElementById('imageBtn'),
+  videoBtn: document.getElementById('videoBtn'),
+  imageStatus: document.getElementById('imageStatus'),
+  videoStatus: document.getElementById('videoStatus'),
+  imageResult: document.getElementById('imageResult'),
+  videoResult: document.getElementById('videoResult')
 };
 
 /* ============================================================
@@ -264,6 +279,10 @@ function renderResults(data) {
   el.copyList.innerHTML = '';
   el.copyMeta.textContent = `${data.platform} · ${data.style}`;
 
+  // 记录本次文案文本，供「灵感视觉创作」快捷选择（仅新增，不改动原渲染结构）
+  state.lastCopies = data.copies.map((c) => c.text);
+  resetCopyPicks();
+
   data.copies.forEach((item, i) => {
     const li = document.createElement('li');
     li.className = 'copy-item';
@@ -430,4 +449,240 @@ function shuffle(arr) {
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
+}
+
+/* ============================================================
+   7. 灵感视觉创作：AI 生图 / AI 生视频
+   ============================================================ */
+const labState = {
+  imageBusy: false,
+  videoBusy: false,
+  videoTimer: null
+};
+
+// 风格 / 比例选择
+bindLabGroup(el.labStyleGroup, 'labStyle');
+bindLabGroup(el.imageRatioGroup, 'imageRatio');
+bindLabGroup(el.videoRatioGroup, 'videoRatio');
+
+function bindLabGroup(group, key) {
+  group.addEventListener('click', (e) => {
+    const btn = e.target.closest('.chip');
+    if (!btn) return;
+    group.querySelectorAll('.chip').forEach((c) => c.classList.remove('is-active'));
+    btn.classList.add('is-active');
+    state[key] = btn.dataset.value;
+  });
+}
+
+// AI 文案快捷选择
+function resetCopyPicks() {
+  el.copyPickGroup.querySelectorAll('.chip').forEach((b) => b.classList.remove('is-active'));
+}
+
+el.copyPickGroup.addEventListener('click', (e) => {
+  const btn = e.target.closest('.chip');
+  if (!btn) return;
+  const i = Number(btn.dataset.index);
+  const text = state.lastCopies[i];
+  if (!text) {
+    showToast('请先生成文案，再选择');
+    return;
+  }
+  resetCopyPicks();
+  btn.classList.add('is-active');
+  el.labPrompt.value = text;
+  showToast('已填入文案 ' + (i + 1));
+});
+
+function labPromptValue() {
+  const v = el.labPrompt.value.trim();
+  if (!v) {
+    showToast('请先输入或选择一段灵感文案');
+    return null;
+  }
+  return v;
+}
+
+/* ---------- AI 生图 ---------- */
+el.imageBtn.addEventListener('click', generateImage);
+
+async function generateImage() {
+  if (labState.imageBusy) return;
+  const prompt = labPromptValue();
+  if (!prompt) return;
+
+  labState.imageBusy = true;
+  el.imageBtn.disabled = true;
+  el.imageBtn.textContent = '生成中…';
+  el.imageResult.hidden = true;
+  el.imageStatus.hidden = false;
+  el.imageStatus.textContent = '正在绘制画面，请稍候（约 15–60 秒）…';
+
+  try {
+    const res = await fetch('./api/image', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, style: state.labStyle, ratio: state.imageRatio })
+    });
+    const data = await res.json();
+    if (!data.ok || !data.image_url) {
+      throw new Error(data.error || '图片生成失败');
+    }
+    el.imageStatus.hidden = true;
+    renderImageResult(data.image_url);
+    showToast('图片已生成');
+  } catch (err) {
+    el.imageStatus.textContent = '生成失败：' + err.message + '（可重试）';
+    showToast('图片生成失败');
+  } finally {
+    labState.imageBusy = false;
+    el.imageBtn.disabled = false;
+    el.imageBtn.textContent = '生成图片';
+  }
+}
+
+function renderImageResult(url) {
+  el.imageResult.innerHTML = '';
+  const img = document.createElement('img');
+  img.className = 'lab-media';
+  img.src = url;
+  img.alt = 'AI 生成图片';
+  el.imageResult.append(img, buildDownloadRow(url, 'image'));
+  el.imageResult.hidden = false;
+}
+
+/* ---------- AI 生视频 ---------- */
+el.videoBtn.addEventListener('click', generateVideo);
+
+async function generateVideo() {
+  if (labState.videoBusy) return;
+  const prompt = labPromptValue();
+  if (!prompt) return;
+
+  labState.videoBusy = true;
+  el.videoBtn.disabled = true;
+  el.videoBtn.textContent = '提交中…';
+  el.videoResult.hidden = true;
+  el.videoStatus.hidden = false;
+  el.videoStatus.textContent = '正在创建视频任务…';
+
+  let data = null;
+  try {
+    const res = await fetch('./api/video', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, style: state.labStyle, ratio: state.videoRatio })
+    });
+    data = await res.json();
+  } catch (err) {
+    data = { ok: false, error: '网络异常，请稍后重试' };
+  }
+
+  if (!data || !data.ok) {
+    const msg = (data && data.error) || '视频任务创建失败';
+    el.videoStatus.textContent = msg + '（可重试）';
+    showToast(data && data.busy ? '视频队列繁忙，请稍后重试' : '视频生成失败');
+    resetVideoBtn();
+    return;
+  }
+
+  el.videoStatus.textContent = '排队中…';
+  el.videoBtn.textContent = '生成中…';
+  pollVideoStatus(data.video_id, Date.now());
+}
+
+function pollVideoStatus(videoId, startedAt) {
+  const MAX_WAIT = 300 * 1000;
+  const INTERVAL = 4000;
+
+  labState.videoTimer = setTimeout(async () => {
+    if (Date.now() - startedAt > MAX_WAIT) {
+      el.videoStatus.textContent = '生成超时，请稍后重试。';
+      showToast('视频生成超时');
+      resetVideoBtn();
+      return;
+    }
+
+    let data = null;
+    try {
+      const res = await fetch('./api/video/status?video_id=' + encodeURIComponent(videoId));
+      data = await res.json();
+    } catch (err) {
+      data = { ok: false };
+    }
+
+    if (!data || !data.ok) {
+      el.videoStatus.textContent = ((data && data.error) || '状态查询失败') + '，继续重试…';
+      pollVideoStatus(videoId, startedAt);
+      return;
+    }
+
+    const status = (data.status || '').toLowerCase();
+    const progress = data.progress != null ? ' ' + data.progress + '%' : '';
+
+    if (['completed', 'success', 'succeeded'].includes(status) && data.video_url) {
+      el.videoStatus.hidden = true;
+      renderVideoResult(data.video_url);
+      resetVideoBtn();
+      showToast('视频已生成');
+      return;
+    }
+    if (['failed', 'error'].includes(status)) {
+      el.videoStatus.textContent = '生成失败：' + (data.error || '未知错误') + '（可重试）';
+      showToast('视频生成失败');
+      resetVideoBtn();
+      return;
+    }
+
+    let label = '生成中';
+    if (['queued', 'pending', 'waiting'].includes(status)) {
+      label = '排队中';
+    } else if (['in_progress', 'processing', 'running'].includes(status)) {
+      label = '生成中';
+    }
+    el.videoStatus.textContent = label + progress + '…';
+    pollVideoStatus(videoId, startedAt);
+  }, INTERVAL);
+}
+
+function resetVideoBtn() {
+  labState.videoBusy = false;
+  el.videoBtn.disabled = false;
+  el.videoBtn.textContent = '生成视频';
+}
+
+function renderVideoResult(url) {
+  el.videoResult.innerHTML = '';
+  const video = document.createElement('video');
+  video.className = 'lab-media';
+  video.src = url;
+  video.controls = true;
+  video.playsInline = true;
+  el.videoResult.append(video, buildDownloadRow(url, 'video'));
+  el.videoResult.hidden = false;
+}
+
+/* ---------- 打开 / 尝试下载 ---------- */
+function buildDownloadRow(url, kind) {
+  const row = document.createElement('div');
+  row.className = 'lab-actions';
+
+  const open = document.createElement('a');
+  open.href = url;
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.className = 'btn-ghost btn-link';
+  open.textContent = kind === 'video' ? '打开视频' : '打开原图';
+
+  const dl = document.createElement('a');
+  dl.href = url;
+  dl.download = '';
+  dl.target = '_blank';
+  dl.rel = 'noopener noreferrer';
+  dl.className = 'btn-ghost btn-link';
+  dl.textContent = '尝试下载';
+
+  row.append(open, dl);
+  return row;
 }
