@@ -105,6 +105,66 @@
       </section>
     </main>
 
+    <!-- 灵感视觉创作 -->
+    <section class="card visual-lab" id="visualLab">
+      <div class="card-head">
+        <h2 class="card-title">✨ 灵感视觉创作</h2>
+        <span class="card-hint">让灵感变成画面</span>
+      </div>
+
+      <div class="lab-block">
+        <h3 class="lab-title">创作文案</h3>
+        <textarea id="labPrompt" class="lab-textarea" rows="3"
+          placeholder="手动输入你的灵感文案，或点击下方 AI 文案快捷填入…"></textarea>
+        <div class="lab-quick">
+          <span class="lab-quick-label">选择上方 AI 文案：</span>
+          <div class="chips" id="copyPickGroup">
+            <button type="button" class="chip chip-sm" data-index="0">文案 1</button>
+            <button type="button" class="chip chip-sm" data-index="1">文案 2</button>
+            <button type="button" class="chip chip-sm" data-index="2">文案 3</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="lab-block">
+        <h3 class="lab-title">视觉风格</h3>
+        <div class="chips" id="labStyleGroup" role="radiogroup" aria-label="选择视觉风格">
+          <button type="button" class="chip is-active" data-value="高级感">高级感</button>
+          <button type="button" class="chip" data-value="松弛感">松弛感</button>
+          <button type="button" class="chip" data-value="简约">简约</button>
+          <button type="button" class="chip" data-value="氛围感">氛围感</button>
+          <button type="button" class="chip" data-value="电影感">电影感</button>
+        </div>
+      </div>
+
+      <div class="lab-grid">
+        <div class="lab-pane">
+          <h3 class="lab-title">🖼️ AI 生图</h3>
+          <div class="chips" id="imageRatioGroup" role="radiogroup" aria-label="选择图片比例">
+            <button type="button" class="chip chip-sm is-active" data-value="1:1">1:1</button>
+            <button type="button" class="chip chip-sm" data-value="3:4">3:4</button>
+            <button type="button" class="chip chip-sm" data-value="16:9">16:9</button>
+            <button type="button" class="chip chip-sm" data-value="9:16">9:16</button>
+          </div>
+          <button type="button" class="btn-primary btn-compact" id="imageBtn">生成图片</button>
+          <p class="lab-status" id="imageStatus" hidden></p>
+          <div class="lab-result" id="imageResult" hidden></div>
+        </div>
+
+        <div class="lab-pane">
+          <h3 class="lab-title">🎬 AI 生视频</h3>
+          <div class="chips" id="videoRatioGroup" role="radiogroup" aria-label="选择视频比例">
+            <button type="button" class="chip chip-sm is-active" data-value="16:9">16:9</button>
+            <button type="button" class="chip chip-sm" data-value="9:16">9:16</button>
+            <button type="button" class="chip chip-sm" data-value="1:1">1:1</button>
+          </div>
+          <button type="button" class="btn-primary btn-compact" id="videoBtn">生成视频</button>
+          <p class="lab-status" id="videoStatus" hidden></p>
+          <div class="lab-result" id="videoResult" hidden></div>
+        </div>
+      </div>
+    </section>
+
     <footer class="footer">
       <p>灵感配方 Social Mood · 结果由 Agnes 3.0 Flash 生成；接口不可用时会自动退回演示数据并标注。</p>
     </footer>
