@@ -172,6 +172,54 @@
 
   <div class="toast" id="toast" hidden></div>
 
+  <!-- 意见反馈：悬浮按钮 -->
+  <button type="button" class="fb-fab" id="fbFab" aria-label="意见反馈">意见反馈</button>
+
+  <!-- 意见反馈：弹窗 -->
+  <div class="fb-overlay" id="fbOverlay" hidden>
+    <div class="fb-modal" role="dialog" aria-label="意见反馈">
+      <div class="fb-head">
+        <h3 class="fb-title">意见反馈</h3>
+        <button type="button" class="fb-close" id="fbClose" aria-label="关闭">×</button>
+      </div>
+      <div class="fb-body">
+        <div class="fb-section">
+          <p class="fb-label">QQ 邮箱</p>
+          <div class="fb-email-row">
+            <span class="fb-email" id="fbEmail">3060047267@qq.com</span>
+            <button type="button" class="chip chip-sm" id="fbCopyEmail">复制</button>
+            <a class="btn-ghost btn-link" id="fbMailto" href="mailto:3060047267@qq.com">发送邮件</a>
+          </div>
+        </div>
+        <div class="fb-section">
+          <p class="fb-label">企业微信</p>
+          <div class="fb-qr-wrap">
+            <img class="fb-qr" id="fbQr" alt="企业微信二维码" />
+            <p class="fb-qr-empty" id="fbQrEmpty">二维码暂未设置</p>
+          </div>
+          <p class="fb-status" id="fbQrSource"></p>
+          <div class="fb-login-row" id="fbLoginRow" hidden>
+            <input type="password" class="fb-input" id="fbPwd" placeholder="管理员口令" />
+            <button type="button" class="chip chip-sm" id="fbLoginSubmit">确认登录</button>
+          </div>
+          <div class="fb-admin" id="fbAdminArea" hidden>
+            <label class="fb-upload">
+              <input type="file" id="fbQrInput" accept="image/png,image/jpeg,image/jpg" hidden />
+              <span class="chip chip-sm">上传 / 更换二维码</span>
+            </label>
+            <button type="button" class="chip chip-sm" id="fbLogout">退出管理员</button>
+          </div>
+          <div class="fb-persist" id="fbPersist" hidden>
+            <p class="fb-status" id="fbSaveStatus">尚未上传。</p>
+            <button type="button" class="chip chip-sm" id="fbCopyPersist">复制持久化配置（FEEDBACK_QR_BASE64）</button>
+            <p class="fb-hint">复制后请粘贴到 Render 环境变量 FEEDBACK_QR_BASE64 并重新部署，才能永久保存。</p>
+          </div>
+          <button type="button" class="fb-admin-login" id="fbLoginBtn">管理员登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="script.js"></script>
 </body>
 </html>
