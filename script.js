@@ -663,6 +663,237 @@ function renderVideoResult(url) {
   el.videoResult.hidden = false;
 }
 
+/* ============================================================
+   9. 意见反馈：弹窗、邮箱复制、二维码、管理员上传与持久化
+   ============================================================ */
+const fbEl = {
+  fab: document.getElementById('fbFab'),
+  overlay: document.getElementById('fbOverlay'),
+  close: document.getElementById('fbClose'),
+  email: document.getElementById('fbEmail'),
+  copyEmail: document.getElementById('fbCopyEmail'),
+  mailto: document.getElementById('fbMailto'),
+  qr: document.getElementById('fbQr'),
+  qrEmpty: document.getElementById('fbQrEmpty'),
+  qrSource: document.getElementById('fbQrSource'),
+  loginBtn: document.getElementById('fbLoginBtn'),
+  loginRow: document.getElementById('fbLoginRow'),
+  pwd: document.getElementById('fbPwd'),
+  loginSubmit: document.getElementById('fbLoginSubmit'),
+  adminArea: document.getElementById('fbAdminArea'),
+  qrInput: document.getElementById('fbQrInput'),
+  logout: document.getElementById('fbLogout'),
+  persist: document.getElementById('fbPersist'),
+  saveStatus: document.getElementById('fbSaveStatus'),
+  copyPersist: document.getElementById('fbCopyPersist')
+};
+
+let fbCurrentQr = null;
+
+function fbOpen() { fbEl.overlay.hidden = false; }
+function fbCloseModal() { fbEl.overlay.hidden = true; }
+
+fbEl.fab.addEventListener('click', fbOpen);
+fbEl.close.addEventListener('click', fbCloseModal);
+fbEl.overlay.addEventListener('click', (e) => {
+  if (e.target === fbEl.overlay) fbCloseModal();
+});
+
+function fbRenderQr(dataUrl, source) {
+  fbCurrentQr = dataUrl || null;
+  if (dataUrl) {
+    fbEl.qr.src = dataUrl;
+    fbEl.qr.hidden = false;
+    fbEl.qrEmpty.hidden = true;
+  } else {
+    fbEl.qr.removeAttribute('src');
+    fbEl.qr.hidden = true;
+    fbEl.qrEmpty.hidden = false;
+  }
+  if (fbEl.qrSource) {
+    if (source === 'runtime') {
+      fbEl.qrSource.textContent = '当前：本次上传（运行时文件，重启后可能丢失）';
+    } else if (source === 'env') {
+      fbEl.qrSource.textContent = '当前：Render 持久化配置';
+    } else {
+      fbEl.qrSource.textContent = '当前：二维码暂未设置';
+    }
+  }
+}
+
+fbEl.qr.addEventListener('error', () => {
+  fbEl.qr.hidden = true;
+  fbEl.qrEmpty.hidden = false;
+  fbEl.qrEmpty.textContent = '二维码加载失败，请管理员重新上传';
+  showToast('二维码加载失败，请重新上传');
+});
+
+function fbRenderAdmin(isAdmin) {
+  fbEl.adminArea.hidden = !isAdmin;
+  fbEl.loginBtn.hidden = isAdmin;
+  fbEl.loginRow.hidden = true;
+  if (fbEl.persist) fbEl.persist.hidden = !isAdmin;
+}
+
+async function fbFetchAdminState() {
+  try {
+    const res = await fetch('./api/feedback/config');
+    const data = await res.json();
+    if (data.ok) {
+      const isAdmin = !!data.admin;
+      fbRenderAdmin(isAdmin);
+      return isAdmin;
+    }
+    return null;
+  } catch (err) {
+    return null;
+  }
+}
+
+async function fbLoadConfig() {
+  try {
+    const res = await fetch('./api/feedback/config');
+    const data = await res.json();
+    if (data.ok) {
+      fbEl.email.textContent = data.email || fbEl.email.textContent;
+      fbEl.mailto.href = 'mailto:' + (data.email || '');
+      fbRenderQr(data.qr, data.qr_source);
+      fbRenderAdmin(!!data.admin);
+      if (!data.login_available) {
+        fbEl.loginBtn.hidden = true;
+      }
+    }
+  } catch (err) {
+    showToast('无法连接后端，反馈配置加载失败');
+  }
+}
+
+fbEl.copyEmail.addEventListener('click', async () => {
+  const ok = await writeClipboard(fbEl.email.textContent.trim());
+  showToast(ok ? '邮箱已复制' : '复制失败，请手动复制');
+});
+
+fbEl.loginBtn.addEventListener('click', () => {
+  fbEl.loginRow.hidden = !fbEl.loginRow.hidden;
+});
+
+fbEl.loginSubmit.addEventListener('click', fbLogin);
+fbEl.pwd.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') fbLogin();
+});
+
+async function fbLogin() {
+  const password = fbEl.pwd.value;
+  if (!password) {
+    showToast('请输入管理员口令');
+    return;
+  }
+  try {
+    const res = await fetch('./api/feedback/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password })
+    });
+    const data = await res.json();
+    if (data.ok) {
+      fbEl.pwd.value = '';
+      const state = await fbFetchAdminState();
+      showToast(state === true ? '管理员已登录' : '登录状态未确认，请重试');
+    } else {
+      showToast(data.error || '登录失败');
+    }
+  } catch (err) {
+    showToast('登录失败，请检查后端');
+  }
+}
+
+fbEl.logout.addEventListener('click', async () => {
+  let data = null;
+  try {
+    const res = await fetch('./api/feedback/logout', { method: 'POST' });
+    data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast((data && data.error) || '退出失败，请重试');
+      return;
+    }
+  } catch (err) {
+    showToast('退出失败，请检查网络');
+    return;
+  }
+  const state = await fbFetchAdminState();
+  if (state === false) {
+    showToast('已退出管理员');
+  } else if (state === true) {
+    showToast('退出状态未确认，请重试');
+  } else {
+    showToast('退出状态未确认，请检查网络');
+  }
+});
+
+fbEl.qrInput.addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (file) fbUploadQr(file);
+  e.target.value = '';
+});
+
+function fbReadFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function fbUploadQr(file) {
+  if (!['image/png', 'image/jpeg', 'image/jpg'].includes(file.type)) {
+    showToast('仅支持 PNG / JPG / JPEG 格式');
+    return;
+  }
+  if (!fbEl.saveStatus) return;
+  fbEl.saveStatus.textContent = '上传中…';
+  let dataUrl;
+  try {
+    dataUrl = await fbReadFile(file);
+  } catch (err) {
+    fbEl.saveStatus.textContent = '读取图片失败，二维码未变更。';
+    showToast('读取图片失败，二维码未变更');
+    return;
+  }
+  try {
+    const res = await fetch('./api/feedback/qr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataUrl })
+    });
+    const data = await res.json();
+    if (data.ok) {
+      fbRenderQr(data.qr, 'runtime');
+      fbEl.saveStatus.textContent = '已保存到运行时文件（重启后可能丢失）——尚未完成永久持久化。';
+      showToast('上传成功（仅运行时，需复制持久化配置）');
+    } else {
+      fbEl.saveStatus.textContent = '上传失败：' + (data.error || '未知错误') + '（原二维码未变更）';
+      showToast(data.error || '上传失败');
+    }
+  } catch (err) {
+    fbEl.saveStatus.textContent = '上传失败：无法连接后端（原二维码未变更）。';
+    showToast('上传失败，请检查后端');
+  }
+}
+
+if (fbEl.copyPersist) {
+  fbEl.copyPersist.addEventListener('click', async () => {
+    if (!fbCurrentQr) {
+      showToast('暂无可复制的二维码');
+      return;
+    }
+    const ok = await writeClipboard('FEEDBACK_QR_BASE64=' + fbCurrentQr);
+    showToast(ok ? '已复制，请粘贴到 Render 环境变量并重新部署' : '复制失败，请手动复制');
+  });
+}
+
+fbLoadConfig();
+
 /* ---------- 打开 / 尝试下载 ---------- */
 function buildDownloadRow(url, kind) {
   const row = document.createElement('div');
